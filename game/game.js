@@ -1,642 +1,663 @@
-// EYES OR LANTERN — seven things the cat moved.
-// One decision, repeated: trust your eyes and the combo climbs (a miss breaks it and
-// costs 5 seconds), or light the lantern to glow a quadrant — combo gone, stars capped
-// at two. Misses still teach: a warm/cold ring says how close the guess landed.
-import { SCENES, makeRound, hitTest, warmth, starsFor, rng } from './logic.js';
+// EYES OR LANTERN — six rooms, forty-two differences.
+// The cat moved seven painted things in every room. Trust your eyes and
+// chain finds while the combo climbs, or light the lantern and pay for
+// the glow with the combo and the third star. Rules live in logic.js;
+// this file is rendering, input, sound and the tour around them.
+(function () {
+  'use strict';
+  const L = window.SpotLogic;
+  const $ = (id) => document.getElementById(id);
+  const params = new URLSearchParams(location.search);
+  const SEED = parseInt(params.get('seed') || '7', 10) || 7;
+  const SHOT = params.get('shot') || '';
+  const PW = 621, PH = 318; // panel css size; canvases are 2x
 
-const W = 1280, H = 480;
-const PAPER = '#FFFCF0', INK = '#100F0F', MUTED = '#6F6E69', LINE = '#DAD8CE';
-const GREEN = '#66800B', ORANGE = '#BC5215', GOLD = '#AD8301', RED = '#AF3029', BLUE = '#205EA6';
-const PANEL = { y: 150, w: 616, h: 300, lx: 14, rx: 650 };
-const params = new URLSearchParams(location.search);
-const SEED = parseInt(params.get('seed') || '7', 10);
-const SHOT = params.get('shot');
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
-
-const images = SCENES.map(s => { const im = new Image(); im.src = s.img; return im; });
-let audio = null, muted = false;
-function beep(freq, dur = .12, type = 'sine', gain = .05) {
-  if (muted || SHOT) return;
-  try {
-    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-    const o = audio.createOscillator(), g = audio.createGain();
-    o.type = type; o.frequency.value = freq;
-    g.gain.setValueAtTime(gain, audio.currentTime);
-    g.gain.exponentialRampToValueAtTime(.0001, audio.currentTime + dur);
-    o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + dur);
-  } catch (e) { /* sound is decoration; never break play for it */ }
-}
-const sndFound = c => { beep(620 + c * 90, .14, 'triangle', .06); setTimeout(() => beep(930 + c * 90, .16, 'triangle', .05), 70); };
-const sndMiss = () => beep(180, .18, 'sawtooth', .035);
-const sndLantern = () => { beep(440, .2, 'sine', .05); setTimeout(() => beep(660, .25, 'sine', .04), 110); };
-
-const S = {
-  screen: 'menu', room: 0, round: null, rightCanvas: null,
-  found: new Set(), foundInfo: [], combo: 1, bestCombo: 1, score: 0, roomScore: 0,
-  mistakes: 0, lanterns: 3, lanternsUsed: 0, lanternQuad: -1, timed: true,
-  timeLeft: 150, elapsed: 0, lens: false, mouse: { x: 640, y: 300, panel: 1 },
-  cursor: { x: .5, y: .5, panel: 1, on: false },
-  floats: [], particles: [], rings: [], missMark: null, shake: 0,
-  stars: 0, totalStars: 0, finished: false, lastTick: performance.now(),
-};
-const best = JSON.parse(localStorage.getItem('eyes-or-lantern-best') || '{"score":0,"stars":0}');
-
-// ---- panel geometry: the painting is cover-cropped into the panel, slots map through it
-function imgRect(img) {
-  const dw = PANEL.w, dh = PANEL.w * img.height / img.width;
-  return { dx: 0, dy: (PANEL.h - dh) / 2, dw, dh };
-}
-const px = d => d.x * PANEL.w;
-function py(img, d) { const r = imgRect(img); return r.dy + d.y * r.dh; }
-function pyN(img, d) { const r = imgRect(img); return r.dy + d.ny * r.dh; }
-
-// Feathered circular patch: draw into a temp canvas, fade its rim, stamp it down.
-function stamp(dst, cx, cy, r, paint) {
-  const t = document.createElement('canvas');
-  t.width = t.height = Math.ceil(r * 2);
-  const c = t.getContext('2d');
-  paint(c, r);
-  const g = c.createRadialGradient(r, r, r * .55, r, r, r);
-  g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(1, 'rgba(0,0,0,0)');
-  c.globalCompositeOperation = 'destination-in';
-  c.fillStyle = g; c.fillRect(0, 0, r * 2, r * 2);
-  dst.drawImage(t, cx - r, cy - r);
-}
-// Paint the painting region around (sx,sy) into a stamp, optionally flipped/filtered/scaled.
-function region(img, sx, sy, r, opts = {}) {
-  return (c, rr) => {
-    const rect = imgRect(img), k = img.width / rect.dw;
-    const srcR = r * k / (opts.scale || 1);
-    const scx = (sx - rect.dx) * k, scy = (sy - rect.dy) * k;
-    c.save();
-    if (opts.filter) c.filter = opts.filter;
-    if (opts.flip) { c.translate(rr * 2, 0); c.scale(-1, 1); }
-    c.drawImage(img, scx - srcR, scy - srcR, srcR * 2, srcR * 2, 0, 0, rr * 2, rr * 2);
-    c.restore();
+  // ── persistent progress: stars and best finds per room ─────────────
+  const store = {
+    load() {
+      try { return JSON.parse(localStorage.getItem('eyes-or-lantern-6') || '{}'); }
+      catch (e) { return {}; }
+    },
+    save(p) { try { localStorage.setItem('eyes-or-lantern-6', JSON.stringify(p)); } catch (e) {} },
   };
-}
-// Cover an object with mirrored neighbouring texture so it reads as "gone".
-function cover(dst, img, cx, cy, r) {
-  const dir = cx < PANEL.w / 2 ? 1 : -1;
-  stamp(dst, cx, cy, r * 1.12, region(img, cx + dir * r * 2.5, cy, r * 1.12, { flip: true }));
-}
+  const progress = Object.assign({ stars: {}, found: {}, best: 0 }, store.load());
 
-function buildRight() {
-  const img = images[S.room];
-  const c = document.createElement('canvas');
-  c.width = PANEL.w * 2; c.height = PANEL.h * 2;
-  const d = c.getContext('2d'); d.scale(2, 2); const rect = imgRect(img);
-  d.drawImage(img, rect.dx, rect.dy, rect.dw, rect.dh);
-  for (const diff of S.round.diffs) {
-    const cx = px(diff), cy = py(img, diff), r = Math.max(diff.r * PANEL.w, 16);
-    const nx = diff.nx * PANEL.w, ny = pyN(img, diff);
-    if (diff.type === 'gone') cover(d, img, cx, cy, r);
-    else if (diff.type === 'color') stamp(d, cx, cy, r * .82, region(img, cx, cy, r * .82,
-      { filter: `hue-rotate(${diff.hue}deg) saturate(0.70) brightness(0.97)` }));
-    else if (diff.type === 'variant') stamp(d, cx, cy, r, region(img, cx, cy, r, { flip: true }));
-    else if (diff.type === 'size') { cover(d, img, cx, cy, r); stamp(d, cx, cy, r, region(img, cx, cy, r, { scale: diff.scale })); }
-    else if (diff.type === 'move') { cover(d, img, cx, cy, r); stamp(d, nx, ny, r, region(img, cx, cy, r)); }
-    else if (diff.type === 'added') stamp(d, nx, ny, r, region(img, cx, cy, r));
-  }
-  // one warm glaze + grain over the changed picture so patches sit in the same light
-  d.fillStyle = 'rgba(255,214,150,0.05)'; d.fillRect(0, 0, PANEL.w, PANEL.h);
-  S.rightCanvas = c;
-}
-
-function startRoom(room, seed = SEED) {
-  S.room = room;
-  S.round = makeRound(room, seed + room * 131);
-  S.found = new Set(); S.foundInfo = []; S.combo = 1; S.bestCombo = 1;
-  S.mistakes = 0; S.lanterns = 3; S.lanternsUsed = 0; S.lanternQuad = -1;
-  S.timeLeft = SCENES[room].seconds; S.elapsed = 0; S.roomScore = 0;
-  S.floats = []; S.particles = []; S.rings = []; S.missMark = null; S.finished = false;
-  buildRight();
-  S.screen = 'play';
-}
-function startGame(timed) {
-  S.timed = timed; S.score = 0; S.totalStars = 0;
-  startRoom(0);
-}
-
-function quadrantOf(diff) { return (diff.ny > .5 ? 2 : 0) + (diff.nx > .5 ? 1 : 0); }
-function useLantern() {
-  if (S.screen !== 'play' || S.lanterns <= 0) return false;
-  const counts = [0, 0, 0, 0];
-  S.round.diffs.forEach((d, i) => { if (!S.found.has(i)) counts[quadrantOf(d)]++; });
-  S.lanternQuad = counts.indexOf(Math.max(...counts));
-  S.lanterns--; S.lanternsUsed++; S.combo = 1;
-  sndLantern();
-  addFloat(PANEL.rx + PANEL.w / 2, PANEL.y + 40, 'LANTERN LIT — combo gone, ★ capped at 2', ORANGE, 19);
-  return true;
-}
-
-function addFloat(x, y, text, color, size = 26) {
-  S.floats.push({ x: Math.min(1150, Math.max(130, x)), y: Math.max(196, y), text, color, size, born: performance.now() });
-}
-function burst(x, y) {
-  const rand = rng((x * 31 + y * 17) | 0);
-  for (let i = 0; i < 26; i++) {
-    const a = rand() * Math.PI * 2, v = 40 + rand() * 130;
-    S.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 50, born: performance.now(), life: 650 + rand() * 450 });
-  }
-}
-
-function clickPanel(panel, lx, ly) {
-  if (S.screen !== 'play') return 'idle';
-  const img = images[S.room];
-  // convert panel pixels back to slot space (y through the cover crop)
-  const rect = imgRect(img);
-  const slotY = (ly - rect.dy) / rect.dh * PANEL.h;
-  const idx = hitTest(S.round, lx, slotY, PANEL.w, PANEL.h, S.found);
-  const originX = panel === 0 ? PANEL.lx : PANEL.rx;
-  if (idx !== null && idx !== undefined) {
-    const diff = S.round.diffs[idx];
-    S.found.add(idx);
-    const points = 100 * S.combo;
-    S.score += points; S.roomScore += points;
-    S.foundInfo.push({ name: diff.name, type: diff.type, at: S.elapsed, points, combo: S.combo });
-    const cx = originX + diff.nx * PANEL.w, cy = PANEL.y + pyN(img, diff);
-    S.rings.push({ diff, born: performance.now() });
-    burst(cx, cy);
-    addFloat(cx, cy - 34, `+${points}  ×${S.combo}`, GOLD, 30);
-    sndFound(S.combo);
-    S.combo = Math.min(5, S.combo + 1);
-    S.bestCombo = Math.max(S.bestCombo, S.combo);
-    if (S.found.size === 7) finishRoom();
-    return 'found';
-  }
-  // already-found spot: no punishment for re-clicking a ring
-  const again = hitTest(S.round, lx, slotY, PANEL.w, PANEL.h, new Set());
-  if (again !== null && again !== undefined && S.found.has(again)) return 'again';
-  S.mistakes++;
-  const warm = warmth(S.round, lx, slotY, PANEL.w, PANEL.h, S.found);
-  S.missMark = { panel, x: lx, y: ly, warm, born: performance.now() };
-  S.combo = 1;
-  if (S.timed) S.timeLeft = Math.max(0, S.timeLeft - 5);
-  S.shake = performance.now();
-  sndMiss();
-  addFloat(originX + lx, PANEL.y + ly - 30,
-    warm > .72 ? 'BURNING — combo broken, −5s' : warm > .45 ? 'WARM — combo broken, −5s' : 'COLD — combo broken, −5s',
-    warm > .45 ? RED : BLUE, 19);
-  return 'miss';
-}
-
-function finishRoom() {
-  S.finished = true;
-  S.stars = S.found.size === 7 ? starsFor({
-    secondsLeft: S.timeLeft, mistakes: S.mistakes, lanternsUsed: S.lanternsUsed, timed: S.timed,
-  }) : (S.found.size >= 5 ? 1 : 0);
-  S.totalStars += S.stars;
-  if (S.room === 2) {
-    if (S.score > best.score) {
-      localStorage.setItem('eyes-or-lantern-best', JSON.stringify({ score: S.score, stars: S.totalStars }));
-    }
-  }
-  setTimeout(() => { if (!SHOT) S.screen = 'settle'; }, SHOT ? 0 : 900);
-  if (SHOT) S.screen = 'settle';
-  beep(784, .3, 'triangle', .06);
-}
-
-// ---- drawing helpers
-function rr(x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
-}
-function text(str, x, y, font, color = INK, align = 'left') {
-  ctx.font = font; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'alphabetic';
-  ctx.fillText(str, x, y);
-}
-function paw(x, y, s, color) {
-  ctx.fillStyle = color;
-  ctx.beginPath(); ctx.ellipse(x, y + s * .28, s * .52, s * .42, 0, 0, 7); ctx.fill();
-  for (const [dx, dy] of [[-.62, -.28], [-.22, -.52], [.22, -.52], [.62, -.28]]) {
-    ctx.beginPath(); ctx.ellipse(x + dx * s, y + dy * s, s * .2, s * .27, dx * .5, 0, 7); ctx.fill();
-  }
-}
-
-const buttons = [];
-function button(id, x, y, w, h, draw) { buttons.push({ id, x, y, w, h }); draw(); }
-
-function drawHeader(now) {
-  const left = 7 - S.found.size;
-  text('EYES OR LANTERN', 16, 46, '700 43px Playfair');
-  text('seven things the cat moved', 452, 44, 'italic 700 27px Playfair', ORANGE);
-  text('3 rooms · 7 differences each', 16, 68, '700 15px Poppins', MUTED);
-  // score + giant LEFT counter, top right
-  text(`${left} LEFT`, 1264, 48, '800 40px Poppins', left <= 2 ? RED : INK, 'right');
-  text(`SCORE ${S.score}`, 1264, 70, '700 16px Poppins', MUTED, 'right');
-
-  // The choice, drawn big: two pills and the combo badge between them.
-  const pillY = 80, pillH = 44;
-  button('eyes', 16, pillY, 430, pillH, () => {
-    rr(16, pillY, 430, pillH, 22); ctx.fillStyle = '#F2F5E4'; ctx.fill();
-    ctx.lineWidth = 3; ctx.strokeStyle = GREEN; ctx.stroke();
-    text('TRUST YOUR EYES', 40, pillY + 31, '800 25px Poppins', GREEN);
-    text(`combo ×${S.combo} climbs`, 288, pillY + 30, '700 17px Poppins', INK);
+  // ── state ───────────────────────────────────────────────────────────
+  const S = {
+    room: 0, mode: 'timed', playing: false, frozen: !!SHOT,
+    deal: null, found: [], combo: 1, score: 0, mistakes: 0,
+    lanternsLeft: 3, lanternsUsed: 0, timeLeft: 0, timeTotal: 0,
+    glowQuad: -1, glowUntil: 0, missFx: null, bursts: [], floaters: [],
+    cursor: { x: 0.5, y: 0.5, show: false },
+    lens: { on: false, x: 0.5, y: 0.5 },
+    tour: {}, // roomId -> result, this tour
+    muted: false, shakeUntil: 0, shakePanel: -1,
+  };
+  const images = L.SCENES.map((sc) => {
+    const img = new Image();
+    img.src = sc.img;
+    return img;
   });
-  // combo badge: the thumbnail focal point
-  const bx = 640, by = pillY + 22, br = 40 + Math.sin(now / 300) * (SHOT ? 0 : 1.5);
-  ctx.beginPath(); ctx.arc(bx, by, br, 0, 7);
-  ctx.fillStyle = S.combo >= 4 ? ORANGE : GOLD; ctx.fill();
-  ctx.lineWidth = 4; ctx.strokeStyle = PAPER; ctx.stroke();
-  ctx.beginPath(); ctx.arc(bx, by, br - 6, 0, 7); ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(255,252,240,.65)'; ctx.stroke();
-  text(`×${S.combo}`, bx, by + 17, '800 44px Poppins', PAPER, 'center');
+  let morningCanvas = null; // painting with the cat's changes applied
 
-  button('lantern', 834, pillY, 430, pillH, () => {
-    rr(834, pillY, 430, pillH, 22); ctx.fillStyle = '#FBEEDD'; ctx.fill();
-    ctx.lineWidth = 3; ctx.strokeStyle = ORANGE; ctx.stroke();
-    text('LIGHT THE LANTERN', 858, pillY + 31, '800 25px Poppins', ORANGE);
-    text(`−combo −★ ×${S.lanterns}`, 1112, pillY + 30, '700 16px Poppins', INK);
-  });
+  // ── tiny procedural audio ───────────────────────────────────────────
+  let AC = null;
+  function tone(freq, dur, type, gain, when) {
+    if (S.muted) return;
+    try {
+      AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+      const t = AC.currentTime + (when || 0);
+      const o = AC.createOscillator(), g = AC.createGain();
+      o.type = type || 'sine'; o.frequency.value = freq;
+      g.gain.setValueAtTime(gain || 0.08, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g).connect(AC.destination);
+      o.start(t); o.stop(t + dur + 0.02);
+    } catch (e) { /* silence is fine */ }
+  }
+  const sfx = {
+    find(combo) { tone(520 + combo * 90, 0.16, 'triangle', 0.1); tone(780 + combo * 90, 0.2, 'sine', 0.06, 0.05); },
+    miss() { tone(150, 0.22, 'sawtooth', 0.045); },
+    lantern() { [392, 523, 659].forEach((f, i) => tone(f, 0.5, 'sine', 0.05, i * 0.07)); },
+    done() { [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.4, 'triangle', 0.08, i * 0.11)); },
+  };
 
-  // Depth strip: room track, star goal, combo ladder, timer — system depth on screen 1.
-  const dy = 140;
-  const track = SCENES.map((sc, i) => (i === S.room ? '● ' : i < S.room ? '✓ ' : '○ ') + sc.name.replace('The ', '')).join('  ▸  ');
-  text(`ROOM ${S.room + 1}/3   ${track}`, 16, dy + 1, '800 14px Poppins', INK);
-  const cap = S.lanternsUsed > 0 ? 2 : 3;
-  text('★'.repeat(cap) + '☆'.repeat(3 - cap), 396, dy + 2, '800 19px Poppins', GOLD);
-  text(S.lanternsUsed > 0 ? 'cap 2 (lit)' : '3-star goal', 462, dy + 1, '700 14px Poppins', MUTED);
-  // combo ladder
-  for (let i = 1; i <= 5; i++) {
-    const x = 560 + (i - 1) * 44;
-    rr(x, dy - 16, 38, 20, 6);
-    ctx.fillStyle = i <= S.combo ? (i >= 4 ? ORANGE : GOLD) : '#EDEBE0'; ctx.fill();
-    text(`×${i}`, x + 19, dy - 1, '800 14px Poppins', i <= S.combo ? PAPER : MUTED, 'center');
+  // ── painting the cat's changes (clone-patch on the real objects) ───
+  function featherPatch(img, sx, sy, R, draw) {
+    const c = document.createElement('canvas');
+    c.width = c.height = Math.ceil(R * 2);
+    const g = c.getContext('2d');
+    draw(g, R);
+    g.globalCompositeOperation = 'destination-in';
+    const grad = g.createRadialGradient(R, R, R * 0.55, R, R, R);
+    grad.addColorStop(0, 'rgba(0,0,0,1)');
+    grad.addColorStop(0.75, 'rgba(0,0,0,0.85)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, R * 2, R * 2);
+    return c;
   }
-  // timer bar
-  const total = SCENES[S.room].seconds;
-  const frac = S.timed ? Math.max(0, S.timeLeft / total) : 1;
-  rr(812, dy - 15, 300, 17, 8); ctx.fillStyle = '#EDEBE0'; ctx.fill();
-  if (frac > 0) { rr(812, dy - 15, Math.max(17, 300 * frac), 17, 8); ctx.fillStyle = frac < .22 ? RED : GREEN; ctx.fill(); }
-  const mm = Math.floor(S.timeLeft / 60), ss = String(Math.floor(S.timeLeft % 60)).padStart(2, '0');
-  text(S.timed ? `${mm}:${ss} before opening` : 'relaxed — no clock', 1264, dy + 1, '800 16px Poppins', S.timed && frac < .22 ? RED : INK, 'right');
-}
-
-function drawPanel(panel, now) {
-  const img = images[S.room];
-  const ox = panel === 0 ? PANEL.lx : PANEL.rx;
-  ctx.save();
-  rr(ox, PANEL.y, PANEL.w, PANEL.h, 14); ctx.clip();
-  if (panel === 0) { const r = imgRect(img); ctx.drawImage(img, ox + r.dx, PANEL.y + r.dy, r.dw, r.dh); }
-  else if (S.rightCanvas) ctx.drawImage(S.rightCanvas, ox, PANEL.y, PANEL.w, PANEL.h);
-  // lantern quadrant glow on both pictures
-  if (S.lanternQuad >= 0) {
-    const qx = ox + (S.lanternQuad % 2) * PANEL.w / 2, qy = PANEL.y + Math.floor(S.lanternQuad / 2) * PANEL.h / 2;
-    const g = ctx.createRadialGradient(qx + PANEL.w / 4, qy + PANEL.h / 4, 30, qx + PANEL.w / 4, qy + PANEL.h / 4, PANEL.w * .42);
-    g.addColorStop(0, 'rgba(255,196,86,.42)'); g.addColorStop(1, 'rgba(255,196,86,0)');
-    ctx.fillStyle = g; ctx.fillRect(qx, qy, PANEL.w / 2, PANEL.h / 2);
-    ctx.strokeStyle = 'rgba(188,82,21,.85)'; ctx.lineWidth = 3; ctx.setLineDash([10, 7]);
-    ctx.strokeRect(qx + 3, qy + 3, PANEL.w / 2 - 6, PANEL.h / 2 - 6); ctx.setLineDash([]);
-  }
-  // found rings on both pictures
-  for (const i of S.found) {
-    const d = S.round.diffs[i], r = Math.max(d.r * PANEL.w, 20);
-    for (const [cx, cy] of [[ox + px(d), PANEL.y + py(img, d)], [ox + d.nx * PANEL.w, PANEL.y + pyN(img, d)]]) {
-      ctx.beginPath(); ctx.arc(cx, cy, r + 5, 0, 7);
-      ctx.lineWidth = 4; ctx.strokeStyle = '#C08A00'; ctx.stroke();
-      ctx.beginPath(); ctx.arc(cx, cy, r + 10, 0, 7);
-      ctx.lineWidth = 2.5; ctx.strokeStyle = 'rgba(255,252,240,.95)'; ctx.stroke();
-    }
-  }
-  // miss mark with warm/cold ring
-  if (S.missMark && S.missMark.panel === panel) {
-    const m = S.missMark, age = SHOT ? 0 : (now - m.born) / 1000;
-    if (age < 2.6) {
-      const cx = ox + m.x, cy = PANEL.y + m.y;
-      const col = m.warm > .72 ? RED : m.warm > .45 ? ORANGE : BLUE;
-      ctx.strokeStyle = col; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.arc(cx, cy, 20 + age * 14, 0, 7); ctx.stroke();
-      ctx.beginPath(); ctx.arc(cx, cy, 11, 0, 7); ctx.stroke();
-      ctx.lineWidth = 4; ctx.beginPath();
-      ctx.moveTo(cx - 7, cy - 7); ctx.lineTo(cx + 7, cy + 7);
-      ctx.moveTo(cx + 7, cy - 7); ctx.lineTo(cx - 7, cy + 7); ctx.stroke();
-      const label = m.warm > .72 ? 'BURNING' : m.warm > .45 ? 'WARM' : 'COLD';
-      const lw = ctx.measureText(label).width;
-      rr(cx - 42, cy - 52, 84, 24, 12); ctx.fillStyle = col; ctx.fill();
-      text(label, cx, cy - 35, '800 15px Poppins', PAPER, 'center');
-    }
-  }
-  ctx.restore();
-  rr(ox, PANEL.y, PANEL.w, PANEL.h, 14);
-  ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.stroke();
-  // picture label
-  const label = panel === 0 ? 'LAST NIGHT' : 'THIS MORNING';
-  rr(panel === 0 ? ox + 12 : ox + PANEL.w - 142, PANEL.y + 10, 130, 26, 13);
-  ctx.fillStyle = 'rgba(255,252,240,.92)'; ctx.fill();
-  text(label, panel === 0 ? ox + 77 : ox + PANEL.w - 77, PANEL.y + 28, '800 14px Poppins', panel === 0 ? INK : RED, 'center');
-}
-
-function drawLens() {
-  if (!S.lens) return;
-  const img = images[S.room];
-  for (const panel of [0, 1]) {
-    const ox = panel === 0 ? PANEL.lx : PANEL.rx;
-    const lx = S.mouse.panel === panel ? S.mouse.x : S.mouse.x;
-    const cx = ox + Math.min(PANEL.w - 70, Math.max(70, lx));
-    const cy = PANEL.y + Math.min(PANEL.h - 70, Math.max(70, S.mouse.y - PANEL.y));
-    const zoom = 2.1, srcX = cx - ox, srcY = cy - PANEL.y;
-    // both panels share slot space, so one lens position zooms the same spot twice
-    ctx.save();
-    ctx.beginPath(); ctx.arc(cx, cy, 68, 0, 7); ctx.clip();
-    ctx.fillStyle = PAPER; ctx.fillRect(cx - 68, cy - 68, 136, 136);
-    if (panel === 0) {
-      const r = imgRect(img), k = img.width / r.dw;
-      const scx = (srcX - r.dx) * k, scy = (srcY - r.dy) * k, sr = 68 / zoom * k;
-      ctx.drawImage(img, scx - sr, scy - sr, sr * 2, sr * 2, cx - 68, cy - 68, 136, 136);
-    } else if (S.rightCanvas) {
-      ctx.drawImage(S.rightCanvas, (srcX - 68 / zoom) * 2, (srcY - 68 / zoom) * 2, 136 / zoom * 2, 136 / zoom * 2, cx - 68, cy - 68, 136, 136);
-    }
-    ctx.restore();
-    ctx.beginPath(); ctx.arc(cx, cy, 68, 0, 7);
-    ctx.lineWidth = 5; ctx.strokeStyle = INK; ctx.stroke();
-    ctx.beginPath(); ctx.arc(cx, cy, 62, 0, 7);
-    ctx.lineWidth = 2; ctx.strokeStyle = GOLD; ctx.stroke();
-    ctx.strokeStyle = INK; ctx.lineWidth = 9; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(cx + 48, cy + 48); ctx.lineTo(cx + 82, cy + 82); ctx.stroke();
-  }
-  rr(545, PANEL.y + PANEL.h - 34, 190, 26, 13); ctx.fillStyle = 'rgba(16,15,15,.82)'; ctx.fill();
-  text('LENS ×2 — both pictures', 640, PANEL.y + PANEL.h - 16, '800 14px Poppins', PAPER, 'center');
-}
-
-function drawFx(now) {
-  for (const p of S.particles) {
-    const age = SHOT ? .22 : (now - p.born) / 1000;
-    if (age * 1000 > p.life) continue;
-    const x = p.x + p.vx * age, y = p.y + p.vy * age + 160 * age * age;
-    ctx.globalAlpha = 1 - age * 1000 / p.life;
-    ctx.fillStyle = GOLD;
-    ctx.beginPath(); ctx.arc(x, y, 3.4, 0, 7); ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-  for (const f of S.floats) {
-    const age = SHOT ? 0 : (now - f.born) / 1000;
-    if (age > 1.7) continue;
-    ctx.globalAlpha = Math.min(1, 1.7 - age);
-    ctx.font = `800 ${f.size}px Poppins`; ctx.textAlign = 'center';
-    ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(255,252,240,.92)';
-    ctx.strokeText(f.text, f.x, f.y - age * 34);
-    ctx.fillStyle = f.color; ctx.fillText(f.text, f.x, f.y - age * 34);
-  }
-  ctx.globalAlpha = 1;
-  if (S.cursor.on && S.screen === 'play') {
-    const ox = S.cursor.panel === 0 ? PANEL.lx : PANEL.rx;
-    const cx = ox + S.cursor.x * PANEL.w, cy = PANEL.y + S.cursor.y * PANEL.h;
-    ctx.strokeStyle = RED; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(cx, cy, 16, 0, 7); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(cx - 24, cy); ctx.lineTo(cx - 8, cy);
-    ctx.moveTo(cx + 8, cy); ctx.lineTo(cx + 24, cy);
-    ctx.moveTo(cx, cy - 24); ctx.lineTo(cx, cy - 8);
-    ctx.moveTo(cx, cy + 8); ctx.lineTo(cx, cy + 24); ctx.stroke();
-  }
-}
-
-function drawMenu() {
-  drawPanel(0, performance.now()); drawPanel(1, performance.now());
-  ctx.fillStyle = 'rgba(16,15,15,.45)'; ctx.fillRect(0, 0, W, H);
-  rr(290, 52, 700, 376, 22); ctx.fillStyle = PAPER; ctx.fill();
-  ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.stroke();
-  paw(640, 96, 20, ORANGE);
-  text('EYES OR LANTERN', 640, 152, '700 46px Playfair', INK, 'center');
-  text('The cat moved seven things in every room. Find them on either picture.', 640, 182, '700 17px Poppins', MUTED, 'center');
-  rr(330, 202, 300, 92, 16); ctx.fillStyle = '#F2F5E4'; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = GREEN; ctx.stroke();
-  text('TRUST YOUR EYES', 480, 238, '800 22px Poppins', GREEN, 'center');
-  text('chain finds, combo climbs to ×5', 480, 264, '700 15px Poppins', INK, 'center');
-  text('a miss breaks it and costs 5s', 480, 284, '700 15px Poppins', MUTED, 'center');
-  rr(650, 202, 300, 92, 16); ctx.fillStyle = '#FBEEDD'; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = ORANGE; ctx.stroke();
-  text('LIGHT THE LANTERN', 800, 238, '800 22px Poppins', ORANGE, 'center');
-  text('one quadrant glows, 3 per room', 800, 264, '700 15px Poppins', INK, 'center');
-  text('combo gone, stars capped at 2', 800, 284, '700 15px Poppins', MUTED, 'center');
-  text('Greenhouse → Night Train → Pottery · misses ring warm or cold · Z lens · arrows + Enter', 640, 326, '700 15px Poppins', MUTED, 'center');
-  button('timed', 400, 344, 220, 54, () => {
-    rr(400, 344, 220, 54, 27); ctx.fillStyle = GREEN; ctx.fill();
-    text('TIMED RUN', 510, 379, '800 21px Poppins', PAPER, 'center');
-  });
-  button('relaxed', 660, 344, 220, 54, () => {
-    rr(660, 344, 220, 54, 27); ctx.fillStyle = PAPER; ctx.fill();
-    ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.stroke();
-    text('RELAXED', 770, 379, '800 21px Poppins', INK, 'center');
-  });
-  if (best.score) text(`best ${best.score} · ${best.stars}★`, 640, 420, '700 14px Poppins', MUTED, 'center');
-}
-
-function drawSettle() {
-  drawHeader(performance.now());
-  drawPanel(0, performance.now()); drawPanel(1, performance.now());
-  ctx.fillStyle = 'rgba(16,15,15,.42)'; ctx.fillRect(0, 0, W, H);
-  rr(340, 24, 600, 428, 22); ctx.fillStyle = PAPER; ctx.fill();
-  ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.stroke();
-  const last = S.room === 2;
-  text(last ? 'THE CAT RESTS' : `${SCENES[S.room].name.toUpperCase()} RESTORED`, 640, 72, '700 34px Playfair', INK, 'center');
-  text('★★★'.slice(0, S.stars) + '☆☆☆'.slice(0, 3 - S.stars), 640, 112, '800 40px Poppins', GOLD, 'center');
-  text(S.lanternsUsed ? `lantern lit ${S.lanternsUsed}× — stars capped at 2` : 'no lantern — eyes only', 640, 136, '700 15px Poppins', S.lanternsUsed ? ORANGE : GREEN, 'center');
-  let y = 164;
-  text('what the cat moved', 400, y, '800 14px Poppins', MUTED);
-  text('change', 610, y, '800 14px Poppins', MUTED);
-  text('found', 730, y, '800 14px Poppins', MUTED, 'right');
-  text('points', 880, y, '800 14px Poppins', MUTED, 'right');
-  y += 8; ctx.strokeStyle = LINE; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(400, y); ctx.lineTo(880, y); ctx.stroke();
-  for (const info of S.foundInfo) {
-    y += 24;
-    paw(412, y - 5, 7, ORANGE);
-    text(info.name, 428, y, '700 16px Poppins');
-    text(info.type, 610, y, '700 16px Poppins', MUTED);
-    text(`${Math.round(info.at)}s`, 730, y, '700 16px Poppins', INK, 'right');
-    text(`+${info.points} ×${info.combo}`, 880, y, '800 16px Poppins', GOLD, 'right');
-  }
-  y += 34;
-  text(`room ${S.roomScore} · mistakes ${S.mistakes} · best combo ×${S.bestCombo}`, 640, y, '700 16px Poppins', MUTED, 'center');
-  text(last ? `TOTAL ${S.score} · ${S.totalStars}★ of 9` : `score so far ${S.score}`, 640, y + 28, '800 22px Poppins', INK, 'center');
-  button(last ? 'again' : 'next', 520, 410, 240, 38, () => {
-    rr(520, 410, 240, 38, 19); ctx.fillStyle = GREEN; ctx.fill();
-    text(last ? 'PLAY AGAIN' : `NEXT: ${SCENES[S.room + 1].name.replace('The ', '').toUpperCase()}`, 640, 436, '800 18px Poppins', PAPER, 'center');
-  });
-}
-
-function draw(now) {
-  buttons.length = 0;
-  ctx.fillStyle = PAPER; ctx.fillRect(0, 0, W, H);
-  const shakeAge = (now - S.shake) / 1000;
-  ctx.save();
-  if (!SHOT && shakeAge < .25) ctx.translate(Math.sin(now / 18) * 3 * (1 - shakeAge * 4), 0);
-  if (S.screen === 'menu') { if (S.round) drawMenu(); }
-  else if (S.screen === 'settle') drawSettle();
-  else {
-    drawHeader(now);
-    drawPanel(0, now); drawPanel(1, now);
-    drawLens(); drawFx(now);
-    button('lens', 16, 456, 150, 22, () => {
-      rr(16, 456, 150, 22, 11); ctx.fillStyle = S.lens ? INK : PAPER; ctx.fill();
-      ctx.lineWidth = 2; ctx.strokeStyle = INK; ctx.stroke();
-      text(S.lens ? 'LENS ON (Z)' : 'LENS (Z)', 91, 472, '800 15px Poppins', S.lens ? PAPER : INK, 'center');
+  function buildMorning(scene, img, answers) {
+    const W = img.naturalWidth, H = img.naturalHeight;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const region = (cx, cy, R, filter, flip, srcScale) => featherPatch(img, cx, cy, R, (p, r) => {
+      const sr = R * (srcScale || 1);
+      p.save();
+      if (filter) p.filter = filter;
+      if (flip) { p.translate(R * 2, 0); p.scale(-1, 1); }
+      p.drawImage(img, cx - sr, cy - sr, sr * 2, sr * 2, 0, 0, R * 2, R * 2);
+      p.restore();
     });
-    button('sound', 1114, 456, 150, 22, () => {
-      rr(1114, 456, 150, 22, 11); ctx.fillStyle = PAPER; ctx.fill();
-      ctx.lineWidth = 2; ctx.strokeStyle = INK; ctx.stroke();
-      text(muted ? 'SOUND OFF' : 'SOUND ON', 1189, 472, '800 15px Poppins', INK, 'center');
-    });
-    text('click either picture · a miss rings warm or cold', 640, 472, '700 15px Poppins', MUTED, 'center');
+    const cover = (cx, cy, R) => {
+      // neighbouring texture, mirrored in from the roomier side
+      const off = (cx < W / 2 ? 1 : -1) * R * 2.35;
+      return featherPatch(img, cx, cy, R, (p) => {
+        p.save();
+        p.translate(R * 2, 0); p.scale(-1, 1);
+        p.drawImage(img, cx + off - R, cy - R, R * 2, R * 2, 0, 0, R * 2, R * 2);
+        p.restore();
+      });
+    };
+    for (const a of answers) {
+      const cx = a.x * W, cy = a.y * H, R = a.r * W * 1.12;
+      const paste = (patch, px, py) => g.drawImage(patch, px - R, py - R);
+      if (a.type === 'gone') {
+        paste(cover(cx, cy, R), cx, cy);
+      } else if (a.type === 'colour') {
+        // warm shift only, saturation down, patch kept tight to the object:
+        // a repaint, never a beacon, and no halo ring around it
+        const cR = R * 0.94;
+        g.drawImage(region(cx, cy, cR, `hue-rotate(${a.hue}deg) saturate(0.62) brightness(0.99)`),
+          cx - cR, cy - cR);
+      } else if (a.type === 'moved') {
+        paste(cover(cx, cy, R), cx, cy);
+        paste(region(cx, cy, R), a.altX * W, a.altY * H);
+      } else if (a.type === 'resized') {
+        paste(cover(cx, cy, R), cx, cy);
+        paste(region(cx, cy, R, null, false, 1 / a.scale), cx, cy);
+      } else if (a.type === 'flipped') {
+        paste(region(cx, cy, R, null, true), cx, cy);
+      }
+    }
+    return c;
   }
-  ctx.restore();
-}
 
-function frame(now) {
-  const dt = Math.min(.05, (now - S.lastTick) / 1000);
-  S.lastTick = now;
-  if (S.screen === 'play' && !SHOT && !S.finished) {
-    S.elapsed += dt;
-    if (S.timed) {
+  // ── coordinates: painting fractions <-> panel pixels ───────────────
+  const scene = () => L.SCENES[S.room];
+  function toPanel(x, y) {
+    const sc = scene();
+    return [x * PW, ((y - sc.cropTop) / L.windowH(sc)) * PH];
+  }
+  function toPainting(px, py) {
+    const sc = scene();
+    return [px / PW, sc.cropTop + (py / PH) * L.windowH(sc)];
+  }
+
+  // ── rendering ───────────────────────────────────────────────────────
+  const ctxL = $('cvL').getContext('2d');
+  const ctxR = $('cvR').getContext('2d');
+  function drawPanel(g, source, isMorning, panelIdx, now) {
+    const sc = scene(), img = images[S.room];
+    g.save();
+    g.scale(2, 2);
+    if (S.shakePanel === panelIdx && now < S.shakeUntil) {
+      g.translate(Math.sin(now / 18) * 3, 0);
+    }
+    if (img.complete && img.naturalWidth) {
+      const srcY = sc.cropTop * img.naturalHeight;
+      const srcH = L.windowH(sc) * img.naturalHeight;
+      g.drawImage(source, 0, srcY, img.naturalWidth, srcH, 0, 0, PW, PH);
+    } else {
+      g.fillStyle = '#403E3C'; g.fillRect(0, 0, PW, PH);
+    }
+    // lantern glow: one quarter lit, the rest gently dimmed
+    if (S.glowQuad >= 0 && (S.frozen || now < S.glowUntil)) {
+      const qx = (S.glowQuad % 2) * PW / 2, qy = Math.floor(S.glowQuad / 2) * PH / 2;
+      g.fillStyle = 'rgba(16,15,15,0.34)';
+      g.fillRect(0, 0, PW, qy); g.fillRect(0, qy + PH / 2, PW, PH / 2);
+      g.fillRect(0, qy, qx, PH / 2); g.fillRect(qx + PW / 2, qy, PW / 2, PH / 2);
+      const rg = g.createRadialGradient(qx + PW / 4, qy + PH / 4, 30, qx + PW / 4, qy + PH / 4, PW / 2);
+      rg.addColorStop(0, 'rgba(255,196,86,0.42)');
+      rg.addColorStop(1, 'rgba(255,196,86,0)');
+      g.fillStyle = rg;
+      g.fillRect(qx, qy, PW / 2, PH / 2);
+      g.strokeStyle = 'rgba(255,214,120,0.9)'; g.lineWidth = 2.5;
+      g.strokeRect(qx + 2, qy + 2, PW / 2 - 4, PH / 2 - 4);
+    }
+    // found rings on both pictures
+    S.deal.answers.forEach((a, i) => {
+      if (!S.found[i]) return;
+      const [x, y] = toPanel(a.x, a.y);
+      const r = Math.max(a.r * PW * 1.18, 17);
+      g.beginPath(); g.arc(x, y, r, 0, 7);
+      g.strokeStyle = 'rgba(255,252,240,0.95)'; g.lineWidth = 5; g.stroke();
+      g.beginPath(); g.arc(x, y, r, 0, 7);
+      g.strokeStyle = '#DA702C'; g.lineWidth = 3; g.stroke();
+    });
+    // miss ring: warm/cold information, not just punishment
+    if (S.missFx && (S.frozen || now - S.missFx.t < 1400)) {
+      const [x, y] = toPanel(S.missFx.x, S.missFx.y);
+      const heat = { BURNING: '#D14D41', WARM: '#DA702C', COOL: '#4385BE', COLD: '#66800B' }[S.missFx.band];
+      g.beginPath(); g.arc(x, y, 21, 0, 7);
+      g.strokeStyle = heat; g.lineWidth = 4; g.stroke();
+      g.beginPath();
+      g.moveTo(x - 8, y - 8); g.lineTo(x + 8, y + 8);
+      g.moveTo(x + 8, y - 8); g.lineTo(x - 8, y + 8);
+      g.strokeStyle = heat; g.lineWidth = 3.5; g.stroke();
+      g.font = '800 17px Poppins, sans-serif';
+      g.textAlign = 'center';
+      const ly = Math.max(24, y - 32);
+      g.lineWidth = 5; g.strokeStyle = 'rgba(16,15,15,0.75)';
+      g.strokeText(S.missFx.band, x, ly);
+      g.fillStyle = heat;
+      g.fillText(S.missFx.band, x, ly);
+    }
+    // particle bursts + score floaters (peak frame matters)
+    for (const b of S.bursts) {
+      const age = S.frozen ? 260 : now - b.t;
+      if (age > 700) continue;
+      const [x, y] = toPanel(b.x, b.y);
+      for (let k = 0; k < 14; k++) {
+        const ang = (k / 14) * Math.PI * 2 + b.seed;
+        const dist = 12 + (age / 700) * 44;
+        g.globalAlpha = 1 - age / 700;
+        g.fillStyle = k % 3 ? '#E8C547' : '#DA702C';
+        g.beginPath();
+        g.arc(x + Math.cos(ang) * dist, y + Math.sin(ang) * dist, 3.4, 0, 7);
+        g.fill();
+      }
+      g.globalAlpha = 1;
+    }
+    for (const f of S.floaters) {
+      const age = S.frozen ? 300 : now - f.t;
+      if (age > 1200) continue;
+      const [rawX, y] = toPanel(f.x, f.y);
+      const x = Math.min(PW - 72, Math.max(72, rawX));
+      const fy = Math.max(30, y - 26 - age / 22);
+      g.globalAlpha = age < 800 ? 1 : 1 - (age - 800) / 400;
+      g.font = '800 25px Poppins, sans-serif';
+      g.textAlign = 'center';
+      g.lineWidth = 6; g.strokeStyle = 'rgba(16,15,15,0.8)';
+      g.strokeText(f.text, x, fy);
+      g.fillStyle = '#FFFCF0';
+      g.fillText(f.text, x, fy);
+      g.globalAlpha = 1;
+    }
+    // keyboard ring
+    if (S.cursor.show) {
+      const [x, y] = toPanel(S.cursor.x, S.cursor.y);
+      g.beginPath(); g.arc(x, y, 19, 0, 7);
+      g.strokeStyle = '#FFFCF0'; g.lineWidth = 3; g.stroke();
+      g.beginPath(); g.arc(x, y, 19, 0, 7);
+      g.setLineDash([5, 6]); g.strokeStyle = '#100F0F'; g.lineWidth = 1.6; g.stroke();
+      g.setLineDash([]);
+    }
+    g.restore();
+  }
+  function drawLens() {
+    for (const [id, cv] of [['lensL', $('cvL')], ['lensR', $('cvR')]]) {
+      const el = $(id);
+      if (!S.lens.on) { el.style.display = 'none'; continue; }
+      const [x, y] = toPanel(S.lens.x, S.lens.y);
+      el.style.display = 'block';
+      el.style.left = Math.min(PW - 176, Math.max(6, x - 84)) + 'px';
+      el.style.top = Math.min(PH - 176, Math.max(6, y - 84)) + 'px';
+      const g = el.querySelector('canvas').getContext('2d');
+      // 2x of the panel canvas, centred on the same spot in both pictures
+      g.drawImage(cv, x * 2 - 84, y * 2 - 84, 168, 168, 0, 0, 336, 336);
+    }
+  }
+  function render(now) {
+    if (!S.deal) return;
+    drawPanel(ctxL, images[S.room], false, 0, now);
+    drawPanel(ctxR, morningCanvas || images[S.room], true, 1, now);
+    drawLens();
+  }
+
+  // ── HUD ─────────────────────────────────────────────────────────────
+  const starStr = (n) => '★★★'.slice(0, n) + '<span class="todo">' + '☆☆☆'.slice(n) + '</span>';
+  function tourFound() {
+    return L.SCENES.reduce((sum, sc) => sum + Math.min(7, progress.found[sc.id] || 0), 0);
+  }
+  function refreshHud() {
+    const sc = scene();
+    $('comboBadge').textContent = '×' + S.combo;
+    $('lanternBadge').textContent = '×' + S.lanternsLeft + ' left';
+    $('lanternBtn').disabled = S.lanternsLeft <= 0 || !S.playing;
+    $('foundN').textContent = S.found.filter(Boolean).length;
+    $('scoreLine').textContent =
+      `score ${S.score} · best ${progress.best} · Z lens`;
+    $('tourSub').textContent = `tour found ${tourFound()} / 42 · room ${S.room + 1} of 6 · ${sc.name}`;
+    const t = Math.max(0, Math.ceil(S.timeLeft));
+    const clock = $('clockT');
+    clock.textContent = S.mode === 'relaxed' ? '∞' :
+      Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0');
+    clock.classList.toggle('low', S.mode === 'timed' && t <= 20);
+    $('clockBar').style.width =
+      (S.mode === 'relaxed' ? 100 : Math.max(0, S.timeLeft / S.timeTotal * 100)) + '%';
+    document.querySelectorAll('#rail .chip').forEach((chip, i) => {
+      const id = L.SCENES[i].id;
+      chip.className = 'chip' + (i === S.room ? ' active' : (progress.stars[id] ? ' done' : ''));
+      chip.querySelector('.stars').innerHTML = starStr(progress.stars[id] || 0);
+    });
+  }
+  function buildRailAndMenu() {
+    $('rail').innerHTML = L.SCENES.map((sc, i) =>
+      `<button class="chip" data-room="${i}">${sc.name}<span class="stars"></span></button>`).join('');
+    $('menuRooms').innerHTML = L.SCENES.map((sc, i) =>
+      `<button class="room-card" data-room="${i}">
+         <div class="nm">${sc.name}</div>
+         <div class="st">${starStr(progress.stars[sc.id] || 0)}</div>
+         <div class="df">7 differences</div>
+       </button>`).join('');
+    document.querySelectorAll('[data-room]').forEach((el) => {
+      el.addEventListener('click', () => startRoom(parseInt(el.dataset.room, 10)));
+    });
+  }
+
+  // ── flow ────────────────────────────────────────────────────────────
+  function startRoom(idx) {
+    S.room = idx;
+    const sc = scene();
+    S.deal = L.dealRound(idx, SEED + idx * 101);
+    S.found = S.deal.answers.map(() => false);
+    S.combo = 1; S.score = 0; S.mistakes = 0;
+    S.lanternsLeft = 3; S.lanternsUsed = 0;
+    S.timeTotal = sc.time; S.timeLeft = sc.time;
+    S.glowQuad = -1; S.missFx = null; S.bursts = []; S.floaters = [];
+    S.lens.on = false; S.playing = true;
+    const img = images[idx];
+    const build = () => { morningCanvas = buildMorning(sc, img, S.deal.answers); render(performance.now()); };
+    if (img.complete && img.naturalWidth) build();
+    else { morningCanvas = null; img.addEventListener('load', build, { once: true }); }
+    $('menu').classList.remove('open');
+    $('roomDone').classList.remove('open');
+    $('tourDone').classList.remove('open');
+    refreshHud();
+    render(performance.now());
+  }
+  function recordProgress() {
+    const sc = scene();
+    const foundCount = S.found.filter(Boolean).length;
+    progress.found[sc.id] = Math.max(progress.found[sc.id] || 0, foundCount);
+    store.save(progress);
+  }
+  function finishRoom(timedOut) {
+    S.playing = false;
+    const sc = scene();
+    const foundCount = S.found.filter(Boolean).length;
+    const stars = timedOut ? 0 : L.starsFor({
+      timeLeft: S.timeLeft, timeTotal: S.timeTotal, mistakes: S.mistakes,
+      lanternsUsed: S.lanternsUsed, relaxed: S.mode === 'relaxed',
+    });
+    if (!timedOut) {
+      S.score += Math.max(0, Math.round(S.timeLeft)) * 2;
+      progress.stars[sc.id] = Math.max(progress.stars[sc.id] || 0, stars);
+      progress.best = Math.max(progress.best, S.score);
+      const types = {};
+      S.deal.answers.forEach((a) => { types[a.type] = (types[a.type] || 0) + 1; });
+      S.tour[sc.id] = {
+        stars, score: S.score, mistakes: S.mistakes,
+        lanterns: S.lanternsUsed, types,
+        seconds: Math.round(S.timeTotal - S.timeLeft),
+      };
+      sfx.done();
+    }
+    recordProgress();
+    buildRailAndMenu();
+    refreshHud();
+    if (!timedOut && Object.keys(S.tour).length === L.SCENES.length) {
+      showTourDone();
+      return;
+    }
+    $('doneTitle').textContent = timedOut
+      ? `Time — the cat keeps ${7 - foundCount}`
+      : `${sc.name}, tidy again`;
+    $('doneStars').innerHTML = starStr(stars);
+    $('doneLine').textContent = timedOut
+      ? `${foundCount} of 7 found. Replay the room, or move on — the tour remembers.`
+      : `7 of 7 found · score ${S.score} · ${S.mistakes} miss${S.mistakes === 1 ? '' : 'es'}` +
+        (S.lanternsUsed ? ` · lantern ×${S.lanternsUsed} capped the stars at ★★` : ' · no lantern, eyes only');
+    $('doneNext').textContent = S.room >= 5 ? 'Back to room 1 →' : 'Next room →';
+    $('roomDone').classList.add('open');
+  }
+  function showTourDone() {
+    const rows = L.SCENES.map((sc) => {
+      const r = S.tour[sc.id];
+      return `<tr><td>${sc.name}</td><td class="st">${'★★★'.slice(0, r.stars)}${'☆☆☆'.slice(r.stars)}</td>` +
+        `<td>7 / 7</td><td class="num">${r.score}</td></tr>`;
+    }).join('');
+    const totalScore = L.SCENES.reduce((s, sc) => s + S.tour[sc.id].score, 0);
+    const totalStars = L.SCENES.reduce((s, sc) => s + S.tour[sc.id].stars, 0);
+    const typeCounts = {};
+    L.SCENES.forEach((sc) => Object.entries(S.tour[sc.id].types)
+      .forEach(([t, n]) => { typeCounts[t] = (typeCounts[t] || 0) + n; }));
+    const typeLine = Object.entries(typeCounts).map(([t, n]) => `${n} ${t}`).join(' · ');
+    $('settleTable').innerHTML = rows +
+      `<tr class="total"><td>6 rooms</td><td class="st">${totalStars} / 18 ★</td>` +
+      `<td>42 / 42</td><td class="num">${totalScore}</td></tr>`;
+    $('tourLine').textContent =
+      `All 42 differences found — ${typeLine}. The cat is asleep; the house is honest again.`;
+    $('tourDone').classList.add('open');
+  }
+
+  // ── the choice itself ───────────────────────────────────────────────
+  function clickPainting(px, py, panelIdx) {
+    if (!S.playing) return 'idle';
+    const sc = scene();
+    const aspect = PH / (PW * L.windowH(sc));
+    const hit = L.hitTest(S.deal.answers, px, py, PW, aspect);
+    if (hit >= 0 && S.found[hit]) return 'already';
+    if (hit >= 0) {
+      const a = S.deal.answers[hit];
+      S.found[hit] = true;
+      const gained = 100 * S.combo;
+      S.score += gained;
+      S.floaters.push({ x: a.x, y: a.y, text: `+${gained} ×${S.combo}`, t: performance.now() });
+      S.bursts.push({ x: a.x, y: a.y, t: performance.now(), seed: hit * 1.7 });
+      sfx.find(S.combo);
+      S.combo = Math.min(5, S.combo + 1);
+      recordProgress();
+      refreshHud();
+      if (S.found.every(Boolean)) finishRoom(false);
+      return 'found';
+    }
+    S.mistakes++;
+    S.combo = 1;
+    if (S.mode === 'timed') S.timeLeft = Math.max(0, S.timeLeft - 5);
+    const w = L.warmth(S.deal.answers, S.found, px, py);
+    S.missFx = { x: px, y: py, band: w.band, t: performance.now() };
+    S.shakePanel = panelIdx; S.shakeUntil = performance.now() + 160;
+    sfx.miss();
+    refreshHud();
+    if (S.mode === 'timed' && S.timeLeft <= 0) finishRoom(true);
+    return 'miss';
+  }
+  function lightLantern() {
+    if (!S.playing || S.lanternsLeft <= 0) return false;
+    const unfound = S.deal.answers.filter((a, i) => !S.found[i]);
+    if (!unfound.length) return false;
+    // glow the quarter holding the most unfound changes
+    const counts = [0, 0, 0, 0];
+    for (const a of unfound) {
+      const [x, y] = toPanel(a.x, a.y);
+      counts[(y >= PH / 2 ? 2 : 0) + (x >= PW / 2 ? 1 : 0)]++;
+    }
+    S.glowQuad = counts.indexOf(Math.max(...counts));
+    S.glowUntil = performance.now() + 4200;
+    S.lanternsLeft--;
+    S.lanternsUsed++;
+    S.combo = 1; // the price, paid up front and in the open
+    $('lanternBtn').classList.add('lit');
+    setTimeout(() => $('lanternBtn').classList.remove('lit'), S.frozen ? 0 : 4200);
+    sfx.lantern();
+    refreshHud();
+    return true;
+  }
+
+  // ── input ───────────────────────────────────────────────────────────
+  function panelClick(panelIdx) {
+    return (ev) => {
+      const rect = ev.currentTarget.getBoundingClientRect();
+      const scale = PW / rect.width;
+      const [px, py] = toPainting((ev.clientX - rect.left) * scale, (ev.clientY - rect.top) * scale);
+      clickPainting(px, py, panelIdx);
+      render(performance.now());
+    };
+  }
+  $('panelL').addEventListener('click', panelClick(0));
+  $('panelR').addEventListener('click', panelClick(1));
+  for (const id of ['panelL', 'panelR']) {
+    $(id).addEventListener('pointermove', (ev) => {
+      const rect = ev.currentTarget.getBoundingClientRect();
+      const scale = PW / rect.width;
+      const [px, py] = toPainting((ev.clientX - rect.left) * scale, (ev.clientY - rect.top) * scale);
+      S.lens.x = px; S.lens.y = py;
+      S.cursor.x = px; S.cursor.y = py;
+    });
+  }
+  $('lanternBtn').addEventListener('click', () => { lightLantern(); render(performance.now()); });
+  $('eyesBtn').addEventListener('click', () => {
+    // trusting your eyes is the default state; the button says so
+    S.floaters.push({ x: 0.5, y: scene().cropTop + 0.3, text: `combo ×${S.combo}`, t: performance.now() });
+    render(performance.now());
+  });
+  $('startBtn').addEventListener('click', () => {
+    const next = L.SCENES.findIndex((sc) => !progress.stars[sc.id]);
+    startRoom(next === -1 ? 0 : next);
+  });
+  $('modeTimed').addEventListener('click', () => setMode('timed'));
+  $('modeRelaxed').addEventListener('click', () => setMode('relaxed'));
+  function setMode(m) {
+    S.mode = m;
+    $('modeTimed').setAttribute('aria-pressed', m === 'timed');
+    $('modeRelaxed').setAttribute('aria-pressed', m === 'relaxed');
+    refreshHud();
+  }
+  $('doneNext').addEventListener('click', () => startRoom((S.room + 1) % 6));
+  $('doneReplay').addEventListener('click', () => startRoom(S.room));
+  $('doneRooms').addEventListener('click', openMenu);
+  $('tourRooms').addEventListener('click', openMenu);
+  $('tourAgain').addEventListener('click', () => { S.tour = {}; startRoom(0); });
+  function openMenu() {
+    buildRailAndMenu();
+    $('roomDone').classList.remove('open');
+    $('tourDone').classList.remove('open');
+    $('menu').classList.add('open');
+    refreshHud();
+  }
+  document.addEventListener('keydown', (ev) => {
+    const step = 0.035;
+    if (ev.key.startsWith('Arrow')) {
+      S.cursor.show = true;
+      if (ev.key === 'ArrowLeft') S.cursor.x = Math.max(0.02, S.cursor.x - step);
+      if (ev.key === 'ArrowRight') S.cursor.x = Math.min(0.98, S.cursor.x + step);
+      if (ev.key === 'ArrowUp') S.cursor.y = Math.max(0.03, S.cursor.y - step);
+      if (ev.key === 'ArrowDown') S.cursor.y = Math.min(0.97, S.cursor.y + step);
+      S.lens.x = S.cursor.x; S.lens.y = S.cursor.y;
+      ev.preventDefault();
+    } else if (ev.key === 'Enter' && S.cursor.show) {
+      clickPainting(S.cursor.x, S.cursor.y, 0);
+    } else if (ev.key === 'z' || ev.key === 'Z') {
+      S.lens.on = !S.lens.on;
+      S.lens.x = S.cursor.x; S.lens.y = S.cursor.y;
+    } else if (ev.key === 'l' || ev.key === 'L') {
+      lightLantern();
+    } else if (ev.key === 'm' || ev.key === 'M') {
+      S.muted = !S.muted;
+    } else if (ev.key === 'Escape') {
+      openMenu();
+    }
+    render(performance.now());
+  });
+
+  // ── clock ───────────────────────────────────────────────────────────
+  let lastTick = performance.now();
+  function loop(now) {
+    const dt = (now - lastTick) / 1000;
+    lastTick = now;
+    if (S.playing && !S.frozen && S.mode === 'timed' &&
+        !$('menu').classList.contains('open')) {
       S.timeLeft -= dt;
-      if (S.timeLeft <= 0) { S.timeLeft = 0; finishRoom(); }
+      if (S.timeLeft <= 0) { S.timeLeft = 0; finishRoom(true); }
+      refreshHud();
+    }
+    render(now);
+    requestAnimationFrame(loop);
+  }
+
+  // ── verification mode: jump to any state, freeze it ────────────────
+  function findN(n) {
+    let done = 0;
+    for (let i = 0; i < S.deal.answers.length && done < n; i++) {
+      if (S.found[i]) continue;
+      const a = S.deal.answers[i];
+      clickPainting(a.x, a.y, done % 2);
+      done++;
     }
   }
-  draw(now);
-  requestAnimationFrame(frame);
-}
-
-function fit() {
-  const scale = Math.min(innerWidth / W, innerHeight / H);
-  canvas.style.width = `${W * scale}px`;
-  canvas.style.height = `${H * scale}px`;
-}
-addEventListener('resize', fit); fit();
-
-function toGame(e) {
-  const r = canvas.getBoundingClientRect();
-  return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H };
-}
-canvas.addEventListener('pointermove', e => {
-  const p = toGame(e);
-  S.mouse.panel = p.x < 640 ? 0 : 1;
-  S.mouse.x = p.x - (S.mouse.panel === 0 ? PANEL.lx : PANEL.rx);
-  S.mouse.y = p.y;
-});
-canvas.addEventListener('pointerdown', e => {
-  const p = toGame(e);
-  for (const b of buttons) {
-    if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) {
-      if (b.id === 'timed') startGame(true);
-      else if (b.id === 'relaxed') startGame(false);
-      else if (b.id === 'lantern') useLantern();
-      else if (b.id === 'lens') S.lens = !S.lens;
-      else if (b.id === 'sound') muted = !muted;
-      else if (b.id === 'next') startRoom(S.room + 1);
-      else if (b.id === 'again') { S.screen = 'menu'; }
-      return;
+  function missNear() {
+    // a plausible wrong guess: close enough to burn, verified not to
+    // land inside any answer's tolerance disc before it is clicked
+    const sc = scene();
+    const aspect = PH / (PW * L.windowH(sc));
+    const offsets = [[0.058, -0.032], [-0.058, -0.032], [0.058, 0.04],
+      [-0.058, 0.04], [0, -0.07], [0.075, 0], [-0.075, 0]];
+    for (const a of S.deal.answers) {
+      if (S.found[S.deal.answers.indexOf(a)]) continue;
+      for (const [dx, dy] of offsets) {
+        const px = Math.min(0.97, Math.max(0.03, a.x + dx));
+        const py = Math.min(0.95, Math.max(0.05, a.y + dy));
+        if (L.hitTest(S.deal.answers, px, py, PW, aspect) !== -1) continue;
+        if (L.warmth(S.deal.answers, S.found, px, py).band !== 'BURNING') continue;
+        clickPainting(px, py, 1);
+        return;
+      }
     }
+    clickPainting(0.5, 0.5, 1);
   }
-  if (S.screen !== 'play') return;
-  for (const panel of [0, 1]) {
-    const ox = panel === 0 ? PANEL.lx : PANEL.rx;
-    if (p.x >= ox && p.x <= ox + PANEL.w && p.y >= PANEL.y && p.y <= PANEL.y + PANEL.h) {
-      clickPanel(panel, p.x - ox, p.y - PANEL.y);
-      return;
+  function setupShot() {
+    if (SHOT === 'combo') {
+      startRoom(0);
+      findN(3);
+      S.timeLeft = 107;
+    } else if (SHOT === 'lantern') {
+      startRoom(2);
+      findN(2);
+      missNear();
+      lightLantern();
+      S.timeLeft = 72;
+    } else if (SHOT === 'lens') {
+      startRoom(4); // pottery: a repainted vase reads clearly at 2x
+      findN(2);
+      // lens on a change that reads at 2x: vanished, repainted or moved,
+      // away from the edges so both circles sit inside the paintings
+      const a = ['colour', 'moved', 'gone']
+        .map((t) => S.deal.answers.find((ans, i) => !S.found[i] &&
+          ans.type === t && ans.x > 0.22 && ans.x < 0.78 && ans.y > 0.25 && ans.y < 0.8))
+        .find(Boolean) ||
+        S.deal.answers.find((ans, i) => !S.found[i]);
+      S.lens.on = true; S.lens.x = a.x; S.lens.y = a.y;
+      S.timeLeft = 118;
+    } else if (SHOT === 'settle') {
+      // really play the tour: a miss and a lantern in two rooms,
+      // clean eyes elsewhere, then the settlement card
+      for (let r = 0; r < 6; r++) {
+        startRoom(r);
+        if (r === 1) { missNear(); lightLantern(); }
+        if (r === 4) { missNear(); }
+        S.timeLeft = [96, 61, 84, 77, 58, 69][r];
+        findN(7);
+      }
+    } else {
+      startRoom(parseInt(params.get('room') || '0', 10) || 0);
+      if (!params.has('room')) $('menu').classList.add('open');
     }
+    // a frozen frame shows one peak moment, not every floater at once
+    if (SHOT === 'settle') { S.floaters = []; S.bursts = []; }
+    else { S.floaters = S.floaters.slice(-1); S.bursts = S.bursts.slice(-1); }
+    refreshHud();
+    render(performance.now());
   }
-});
-addEventListener('keydown', e => {
-  if (e.key === 'z' || e.key === 'Z') S.lens = !S.lens;
-  else if (e.key === 'l' || e.key === 'L') useLantern();
-  else if (e.key === 'm' || e.key === 'M') muted = !muted;
-  else if (e.key.startsWith('Arrow')) {
-    S.cursor.on = true;
-    const step = e.shiftKey ? .02 : .055;
-    if (e.key === 'ArrowLeft') S.cursor.x = Math.max(0, S.cursor.x - step);
-    if (e.key === 'ArrowRight') S.cursor.x = Math.min(1, S.cursor.x + step);
-    if (e.key === 'ArrowUp') S.cursor.y = Math.max(0, S.cursor.y - step * 1.6);
-    if (e.key === 'ArrowDown') S.cursor.y = Math.min(1, S.cursor.y + step * 1.6);
-    e.preventDefault();
-  } else if (e.key === 'Tab') { S.cursor.panel = 1 - S.cursor.panel; S.cursor.on = true; e.preventDefault(); }
-  else if (e.key === 'Enter' && S.screen === 'play') {
-    clickPanel(S.cursor.panel, S.cursor.x * PANEL.w, S.cursor.y * PANEL.h);
-  } else if (e.key === 'Enter' && S.screen === 'menu') startGame(true);
-});
 
-// ---- frozen screenshot states + self-playing autotest
-function markFound(indices, combos) {
-  indices.forEach((idx, k) => {
-    const d = S.round.diffs[idx];
-    S.found.add(idx);
-    S.foundInfo.push({ name: d.name, type: d.type, at: 12 + k * 11, points: 100 * combos[k], combo: combos[k] });
-  });
-}
-function spreadIdx() {
-  const idx = S.round.diffs.map((d, i) => i).sort((a, b) => S.round.diffs[a].nx - S.round.diffs[b].nx);
-  return [idx[0], idx[3], idx[6]];
-}
-function setupShot() {
-  if (SHOT === 'combo') {
-    startGame(true); S.elapsed = 54; S.timeLeft = 96;
-    markFound(spreadIdx(), [3, 4, 5]);
-    S.combo = 5; S.bestCombo = 5; S.score = 1450; S.roomScore = 1450;
-    const d = S.round.diffs[spreadIdx()[2]], img = images[0];
-    const cx = PANEL.rx + d.nx * PANEL.w, cy = PANEL.y + pyN(img, d);
-    burst(cx, cy);
-    addFloat(cx - 95, cy + 78, '+500  ×5', GOLD, 34);
-    addFloat(PANEL.lx + px(d), PANEL.y + py(img, d) - 40, '+500  ×5', GOLD, 30);
-  } else if (SHOT === 'lantern') {
-    startGame(true); startRoom(1); S.score = 820; S.roomScore = 300;
-    S.elapsed = 61; S.timeLeft = 74;
-    markFound([0, 1], [1, 2]);
-    useLantern(); S.floats = [];
-    const target = S.round.diffs.find((d, i) => !S.found.has(i));
-    const img = images[1];
-    const mx = Math.min(PANEL.w - 30, target.nx * PANEL.w + 58);
-    const my = Math.min(PANEL.h - 30, pyN(img, target) + 26);
-    S.missMark = { panel: 1, x: mx, y: my, warm: .86, born: performance.now() };
-    S.mistakes = 1; S.combo = 1;
-  } else if (SHOT === 'lens') {
-    startGame(true); startRoom(2); S.score = 1980; S.roomScore = 900;
-    S.elapsed = 47; S.timeLeft = 73;
-    markFound(spreadIdx(), [2, 3, 4]);
-    S.combo = 4; S.bestCombo = 4;
-    const target = S.round.diffs.find((d, i) => !S.found.has(i) && d.ny > .28 && d.ny < .72 && d.nx > .25 && d.nx < .8) || S.round.diffs[3], img = images[2];
-    S.lens = true;
-    S.mouse = { x: target.nx * PANEL.w, y: PANEL.y + pyN(img, target), panel: 1 };
-    const d = S.round.diffs[spreadIdx()[2]];
-    burst(PANEL.rx + d.nx * PANEL.w, PANEL.y + pyN(img, d));
-    addFloat(PANEL.rx + d.nx * PANEL.w - 95, PANEL.y + pyN(img, d) + 78, '+400  ×4', GOLD, 32);
-  } else if (SHOT === 'settle') {
-    startGame(true); S.elapsed = 88; S.timeLeft = 62;
-    markFound([0, 1, 2, 3, 4, 5, 6], [1, 2, 3, 1, 2, 3, 4]);
-    S.lanternsUsed = 1; S.lanterns = 2; S.mistakes = 1; S.bestCombo = 4;
-    S.score = 1600; S.roomScore = 1600;
-    finishRoom();
-  } else if (SHOT === 'menu') {
-    startGame(true); S.screen = 'menu';
-  }
-}
-
-function autotest() {
-  startGame(true);
-  const log = [];
-  log.push('miss=' + clickPanel(1, 8, 8));
-  log.push('lantern=' + useLantern() + ' lanterns=' + S.lanterns + ' quad=' + S.lanternQuad);
-  const img = images[0];
-  S.round.diffs.forEach((d, i) => {
-    const panel = i % 2;
-    log.push(clickPanel(panel, d.nx * PANEL.w, pyN(img, d)));
-  });
-  if (S.finished) S.screen = 'settle'; // skip the celebration pause in self-play
-  log.push(`found=${S.found.size}/7 score=${S.score} stars=${S.stars} screen=${S.screen} mistakes=${S.mistakes}`);
-  const msg = 'AUTOTEST ' + log.join(' ');
-  document.getElementById('status').textContent = msg;
-  document.title = msg;
-  window.__autotest = msg;
-}
-
-let loaded = 0;
-for (const img of images) {
-  const done = () => {
-    if (++loaded === images.length) {
-      if (SHOT) setupShot();
-      else if (params.get('autotest')) autotest();
-      else { startGame(true); S.screen = 'menu'; }
-      requestAnimationFrame(frame);
+  // ── autotest: self-play the whole tour through the real handlers ───
+  function autotest() {
+    const log = [];
+    const assert = (name, cond) => log.push(`${name}=${cond ? 'ok' : 'FAIL'}`);
+    startRoom(0);
+    const miss = clickPainting(0.5, 0.5, 0) === 'miss' ? 'miss' : clickPainting(0.03, 0.95, 0);
+    assert('miss', S.mistakes >= 1 && S.combo === 1);
+    assert('lantern', lightLantern() && S.lanternsLeft === 2 && S.combo === 1);
+    findN(7);
+    assert('room0-found', S.found.every(Boolean));
+    assert('room0-stars-capped', S.tour.greenhouse && S.tour.greenhouse.stars <= 2);
+    assert('room0-overlay', $('roomDone').classList.contains('open'));
+    assert('progress-saved', (progress.stars.greenhouse || 0) >= 1 && progress.found.greenhouse === 7);
+    // leave mid-room, come back: progress stays, the deal restarts
+    startRoom(1);
+    findN(3);
+    openMenu();
+    assert('menu-opens', $('menu').classList.contains('open'));
+    startRoom(1);
+    assert('reenter-resets', S.found.filter(Boolean).length === 0);
+    assert('rail-keeps-stars', (progress.stars.greenhouse || 0) >= 1);
+    for (let r = 1; r < 6; r++) {
+      if (S.room !== r || !S.playing) startRoom(r);
+      findN(7);
     }
+    assert('tour-complete', Object.keys(S.tour).length === 6);
+    assert('tour-42', tourFound() === 42);
+    assert('settle-open', $('tourDone').classList.contains('open'));
+    const out = 'AUTOTEST ' + log.join(' ') +
+      ` stars=${L.SCENES.map((sc) => S.tour[sc.id].stars).join(',')}`;
+    document.title = out;
+    const div = document.createElement('div');
+    div.id = 'testOut';
+    div.textContent = out;
+    document.body.appendChild(div);
+  }
+
+  // ── boot ────────────────────────────────────────────────────────────
+  function fit() {
+    const s = Math.min(innerWidth / 1280, innerHeight / 480);
+    $('stage').style.transform = `scale(${s})`;
+  }
+  addEventListener('resize', fit);
+  fit();
+  buildRailAndMenu();
+  const boot = () => {
+    setupShot();
+    if (params.has('autotest')) autotest();
+    requestAnimationFrame(loop);
   };
-  if (img.complete && img.naturalWidth) done();
-  else { img.onload = done; img.onerror = done; }
-}
+  let loaded = 0;
+  images.forEach((img) => {
+    const done = () => { if (++loaded === images.length) boot(); };
+    if (img.complete) done();
+    else { img.addEventListener('load', done); img.addEventListener('error', done); }
+  });
+  window.__spot = { S, startRoom, clickPainting, lightLantern, findN };
+})();

@@ -1,25 +1,274 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EYES OR LANTERN — seven things the cat moved</title>
+<title>EYES OR LANTERN — 6 rooms, 42 differences</title>
 <style>
-  @font-face { font-family: Playfair; src: url(fonts/PlayfairDisplay.ttf); }
-  @font-face { font-family: Playfair; src: url(fonts/PlayfairDisplay-Italic.ttf); font-style: italic; }
-  @font-face { font-family: Poppins; src: url(fonts/Poppins-Regular.ttf); }
-  @font-face { font-family: Poppins; src: url(fonts/Poppins-Bold.ttf); font-weight: 700; }
-  @font-face { font-family: Poppins; src: url(fonts/Poppins-ExtraBold.ttf); font-weight: 800; }
-  html, body { margin: 0; height: 100%; background: #100F0F; overflow: hidden; }
-  #wrap { position: fixed; inset: 0; display: grid; place-items: center; background: #100F0F; }
-  canvas { background: #FFFCF0; box-shadow: 0 18px 60px rgba(0,0,0,.55); }
-  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  @font-face { font-family: "Playfair Display"; src: url("fonts/PlayfairDisplay.ttf"); font-weight: 400 900; }
+  @font-face { font-family: "Playfair Display"; src: url("fonts/PlayfairDisplay-Italic.ttf"); font-style: italic; }
+  @font-face { font-family: "Poppins"; src: url("fonts/Poppins-Regular.ttf"); font-weight: 400; }
+  @font-face { font-family: "Poppins"; src: url("fonts/Poppins-Bold.ttf"); font-weight: 700; }
+  @font-face { font-family: "Poppins"; src: url("fonts/Poppins-ExtraBold.ttf"); font-weight: 800; }
+
+  :root {
+    --paper: #FFFCF0; --ink: #100F0F; --ink-soft: #403E3C;
+    --line: #DAD8CE; --card: #F2F0E5;
+    --orange: #BC5215; --orange-bright: #DA702C;
+    --yellow: #AD8301; --green: #66800B; --red: #AF3029; --blue: #205EA6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #E6E4D9; color: var(--ink);
+    font-family: "Poppins", sans-serif;
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden; user-select: none; -webkit-user-select: none;
+  }
+  #stage {
+    position: relative; width: 1280px; height: 480px; flex: none;
+    background: var(--paper); padding: 12px 16px;
+    display: flex; flex-direction: column; gap: 6px;
+    box-shadow: 0 18px 60px rgba(16, 15, 15, .35);
+    transform-origin: center center;
+  }
+
+  /* ── header: title · countdown · true scale ─────────────────────── */
+  header { height: 42px; display: flex; align-items: center; gap: 18px; }
+  .brand h1 {
+    font-family: "Playfair Display", serif; font-weight: 900;
+    font-size: 30px; letter-spacing: .5px; line-height: 1; white-space: nowrap;
+  }
+  .brand h1 .or { color: var(--orange); font-style: italic; font-weight: 700; }
+  .brand p { font-size: 12.5px; color: var(--ink-soft); margin-top: 2px; white-space: nowrap; }
+  .clock { margin-left: auto; text-align: center; }
+  .clock .t {
+    font-size: 30px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums;
+  }
+  .clock .t.low { color: var(--red); }
+  .clock .bar { width: 150px; height: 5px; background: var(--line); border-radius: 3px; margin-top: 4px; overflow: hidden; }
+  .clock .bar i { display: block; height: 100%; background: var(--orange); border-radius: 3px; }
+  .scale { text-align: right; }
+  .scale .big { font-size: 21px; font-weight: 800; letter-spacing: .4px; line-height: 1.05; white-space: nowrap; }
+  .scale .big b { color: var(--orange); }
+  .scale .sub { font-size: 12px; color: var(--ink-soft); white-space: nowrap; }
+
+  /* ── room rail: six places, real progress ───────────────────────── */
+  #rail { height: 28px; display: flex; gap: 6px; }
+  .chip {
+    flex: 1; display: flex; align-items: center; justify-content: center; gap: 7px;
+    font: 700 13px "Poppins", sans-serif; color: var(--ink-soft);
+    background: var(--card); border: 1.5px solid var(--line); border-radius: 999px;
+    cursor: pointer; white-space: nowrap;
+  }
+  .chip .stars { color: var(--yellow); font-size: 12px; letter-spacing: 1px; }
+  .chip .todo { color: #B7B5A9; }
+  .chip.active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .chip.active .stars { color: #E8C547; }
+  .chip.done { border-color: var(--green); color: var(--ink); }
+  .chip:hover { border-color: var(--orange); }
+
+  /* ── the two paintings ──────────────────────────────────────────── */
+  main { display: flex; gap: 14px; }
+  .panel { position: relative; width: 621px; height: 318px; border-radius: 10px; overflow: hidden;
+           box-shadow: 0 4px 18px rgba(16,15,15,.28); background: #222; cursor: crosshair; }
+  .panel canvas { display: block; width: 621px; height: 318px; }
+  .tag {
+    position: absolute; top: 10px; left: 10px; z-index: 3;
+    background: rgba(16,15,15,.72); color: var(--paper);
+    font-size: 12px; font-weight: 800; letter-spacing: 1.6px;
+    padding: 4px 10px; border-radius: 999px; pointer-events: none;
+  }
+  .tag.morning { background: var(--orange); }
+  .lens {
+    position: absolute; z-index: 4; width: 168px; height: 168px; border-radius: 50%;
+    border: 4px solid var(--paper); box-shadow: 0 8px 26px rgba(16,15,15,.5);
+    overflow: hidden; pointer-events: none; display: none;
+  }
+  .lens canvas { width: 168px; height: 168px; }
+
+  /* ── footer: the choice, big and only ───────────────────────────── */
+  footer { height: 52px; display: flex; gap: 14px; align-items: stretch; }
+  .choice {
+    flex: 1; display: flex; align-items: center; gap: 14px; text-align: left;
+    border-radius: 12px; padding: 6px 18px; cursor: pointer;
+    font-family: "Poppins", sans-serif;
+  }
+  .choice .verb { font-size: 21px; font-weight: 800; letter-spacing: .3px; line-height: 1.05; white-space: nowrap; }
+  .choice .cost { font-size: 13px; line-height: 1.25; }
+  .choice .badge {
+    margin-left: auto; font-size: 26px; font-weight: 800; line-height: 1;
+    padding: 7px 13px; border-radius: 10px; white-space: nowrap;
+  }
+  #eyesBtn { background: var(--ink); color: var(--paper); border: 2px solid var(--ink); }
+  #eyesBtn .cost { color: #CECDC3; }
+  #eyesBtn .badge { background: var(--orange); color: var(--paper); }
+  #lanternBtn { background: var(--paper); color: var(--ink); border: 2px solid var(--orange); }
+  #lanternBtn .verb { color: var(--orange); }
+  #lanternBtn .cost { color: var(--ink-soft); }
+  #lanternBtn .badge { background: #FCE8C8; color: var(--orange); }
+  #lanternBtn:disabled { opacity: .45; cursor: default; }
+  #lanternBtn.lit { background: #FCE8C8; }
+  .tally {
+    width: 172px; flex: none; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; line-height: 1.1;
+  }
+  .tally .found { font-size: 23px; font-weight: 800; white-space: nowrap; }
+  .tally .found b { color: var(--orange); }
+  .tally .score { font-size: 12.5px; color: var(--ink-soft); white-space: nowrap; }
+
+  /* ── overlays ───────────────────────────────────────────────────── */
+  .overlay {
+    position: absolute; inset: 0; z-index: 10; display: none;
+    align-items: center; justify-content: center;
+    background: rgba(16,15,15,.45); backdrop-filter: blur(2px);
+  }
+  .overlay.open { display: flex; }
+  .card {
+    background: var(--paper); border-radius: 18px; padding: 26px 34px;
+    box-shadow: 0 24px 70px rgba(16,15,15,.5); max-width: 920px; text-align: center;
+  }
+  .card h2 { font-family: "Playfair Display", serif; font-size: 40px; font-weight: 900; line-height: 1.05; }
+  .card h2 .or { color: var(--orange); font-style: italic; }
+  .card .lede { font-size: 15px; color: var(--ink-soft); margin: 8px 0 16px; }
+  .versus { display: flex; gap: 14px; margin-bottom: 16px; }
+  .versus .side { flex: 1; border-radius: 14px; padding: 14px 18px; text-align: left; }
+  .versus .eyes { background: var(--ink); color: var(--paper); }
+  .versus .lamp { background: #FCE8C8; border: 2px solid var(--orange); }
+  .versus .verb { font-size: 20px; font-weight: 800; }
+  .versus .lamp .verb { color: var(--orange); }
+  .versus p { font-size: 13.5px; line-height: 1.45; margin-top: 4px; }
+  .rooms { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 16px; }
+  .room-card {
+    background: var(--card); border: 1.5px solid var(--line); border-radius: 12px;
+    padding: 10px 4px; cursor: pointer; font-family: "Poppins", sans-serif;
+  }
+  .room-card:hover { border-color: var(--orange); }
+  .room-card .nm { font-size: 13.5px; font-weight: 800; }
+  .room-card .st { color: var(--yellow); font-size: 13px; letter-spacing: 2px; min-height: 18px; }
+  .room-card .st .todo { color: #B7B5A9; }
+  .room-card .df { font-size: 11.5px; color: var(--ink-soft); }
+  .row { display: flex; gap: 10px; justify-content: center; align-items: center; }
+  .btn {
+    font: 800 16px "Poppins", sans-serif; border-radius: 999px; cursor: pointer;
+    padding: 11px 28px; border: 2px solid var(--ink); background: var(--paper); color: var(--ink);
+  }
+  .btn.primary { background: var(--orange); border-color: var(--orange); color: var(--paper); }
+  .btn.toggle[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+  .hint { font-size: 12px; color: var(--ink-soft); margin-top: 12px; }
+  .big-stars { font-size: 52px; color: var(--yellow); letter-spacing: 10px; line-height: 1.1; }
+  .big-stars .todo { color: var(--line); }
+  #tourDone .card { width: 800px; }
+  table.settle { margin: 10px auto 16px; border-collapse: collapse; font-size: 15px; width: 86%; }
+  table.settle td { padding: 4px 14px; text-align: left; }
+  table.settle td.st { color: var(--yellow); letter-spacing: 2px; }
+  table.settle td.num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; }
+  table.settle tr.total td { border-top: 2px solid var(--ink); font-weight: 800; }
 </style>
 </head>
 <body>
-<div id="wrap"><canvas id="game" width="1280" height="480"
-  aria-label="Eyes or Lantern: spot seven things the cat moved in each room. Trust your eyes to build a combo, or light the lantern and lose the combo and a star."></canvas></div>
-<p id="status" role="status" aria-live="polite"></p>
-<script type="module" src="./game.js"></script>
+<div id="stage">
+  <header>
+    <div class="brand">
+      <h1>EYES <span class="or">or</span> LANTERN</h1>
+      <p>The cat moved 7 things in every room. Click each change — either picture.</p>
+    </div>
+    <div class="clock">
+      <div class="t" id="clockT">2:30</div>
+      <div class="bar"><i id="clockBar" style="width:100%"></i></div>
+    </div>
+    <div class="scale">
+      <div class="big"><b>6 ROOMS</b> · <b>42</b> DIFFERENCES</div>
+      <div class="sub" id="tourSub">tour found 0 / 42</div>
+    </div>
+  </header>
+
+  <nav id="rail" aria-label="Rooms"></nav>
+
+  <main>
+    <div class="panel" id="panelL">
+      <canvas id="cvL" width="1242" height="636"></canvas>
+      <div class="tag">LAST NIGHT</div>
+      <div class="lens" id="lensL"><canvas width="336" height="336"></canvas></div>
+    </div>
+    <div class="panel" id="panelR">
+      <canvas id="cvR" width="1242" height="636"></canvas>
+      <div class="tag morning">THIS MORNING</div>
+      <div class="lens" id="lensR"><canvas width="336" height="336"></canvas></div>
+    </div>
+  </main>
+
+  <footer>
+    <button class="choice" id="eyesBtn" title="Keep chaining finds by eye">
+      <span>
+        <span class="verb">TRUST YOUR EYES</span><br>
+        <span class="cost">chain finds to raise the combo — a miss breaks it, −5s</span>
+      </span>
+      <span class="badge" id="comboBadge">×1</span>
+    </button>
+    <div class="tally">
+      <div class="found"><b id="foundN">0</b> / 7 FOUND</div>
+      <div class="score" id="scoreLine">score 0 · best 0</div>
+    </div>
+    <button class="choice" id="lanternBtn" title="Light the lantern (L)">
+      <span>
+        <span class="verb">LIGHT THE LANTERN</span><br>
+        <span class="cost">glow one quarter — combo gone, stars capped at ★★</span>
+      </span>
+      <span class="badge" id="lanternBadge">×3 left</span>
+    </button>
+  </footer>
+
+  <div class="overlay" id="menu">
+    <div class="card">
+      <h2>EYES <span class="or">or</span> LANTERN</h2>
+      <p class="lede">One cat, six rooms, <b>42 differences</b> — seven things moved in every room.</p>
+      <div class="versus">
+        <div class="side eyes">
+          <div class="verb">TRUST YOUR EYES</div>
+          <p>Chain finds and the combo climbs to ×5. One miss breaks the chain and costs 5 seconds — but three stars stay possible.</p>
+        </div>
+        <div class="side lamp">
+          <div class="verb">LIGHT THE LANTERN</div>
+          <p>Glow one quarter of the room to find your footing. The combo dies and the room's stars are capped at ★★. Three lanterns per room.</p>
+        </div>
+      </div>
+      <div class="rooms" id="menuRooms"></div>
+      <div class="row">
+        <button class="btn toggle" id="modeTimed" aria-pressed="true">Timed</button>
+        <button class="btn toggle" id="modeRelaxed" aria-pressed="false">Relaxed</button>
+        <button class="btn primary" id="startBtn">Start the tour →</button>
+      </div>
+      <p class="hint">Mouse, touch, or keyboard: arrows move the ring, Enter clicks · Z lens · L lantern · M mute · Esc rooms</p>
+    </div>
+  </div>
+
+  <div class="overlay" id="roomDone">
+    <div class="card">
+      <h2 id="doneTitle">Greenhouse, tidy again</h2>
+      <div class="big-stars" id="doneStars">★★★</div>
+      <p class="lede" id="doneLine"></p>
+      <div class="row">
+        <button class="btn" id="doneRooms">Rooms</button>
+        <button class="btn" id="doneReplay">Replay room</button>
+        <button class="btn primary" id="doneNext">Next room →</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="overlay" id="tourDone">
+    <div class="card">
+      <h2>The whole house, <span class="or">put right</span></h2>
+      <p class="lede" id="tourLine"></p>
+      <table class="settle" id="settleTable"></table>
+      <div class="row">
+        <button class="btn" id="tourRooms">Rooms</button>
+        <button class="btn primary" id="tourAgain">New tour, fresh deal</button>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="logic.js"></script>
+<script src="game.js"></script>
 </body>
 </html>
