@@ -1,37 +1,76 @@
-// Ablation: same seeds, same luck. Arm A plays the real rules (combo chain, lantern
-// quadrant, warm/cold rings). Arm B removes all three deciding rules: flat 100-point
-// finds, no lantern, misses teach nothing. If the rules matter, outcomes separate.
-import { rng } from '../game/logic.js';
+// Ablation: what are the deciding rules worth?
+// A simulated searcher plays whole 6-room tours (42 differences) under
+// five rule sets on identical seeds: everything on, then combo off,
+// lantern off, warm/cold ring off, and all three off. If removing a rule
+// does not move the numbers, the rule is decoration.
+//
+// Searcher model (stated, not hidden): each guess takes ~4s of looking.
+// A guess finds an unfound difference with probability p, where p grows
+// as the room empties of places to look; a miss with the ring narrows
+// the search (p up), a miss without it teaches nothing. The lantern,
+// when the searcher is stuck (3 misses in a row), glows a quarter and
+// the next guesses there are far likelier — at the price of the combo
+// and the third star. Combo only multiplies score. Misses cost 5s.
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const L = require('../game/logic.js');
 
-function play(seed, systems) {
-  const rand = rng(seed * 7919 + 13);
-  let time = 0, score = 0, misses = 0, combo = 1, lanterns = 3;
-  for (let found = 0; found < 7; found++) {
-    // search time for this change; rings + lantern shrink the hunt, blind guessing doesn't
-    let hunt = 10 + rand() * 26;
-    if (systems && hunt > 27 && lanterns > 0) { lanterns--; hunt *= .45; combo = 1; }
-    else if (systems) hunt *= .82; // warm/cold rings steer the scan
-    time += hunt;
-    // misses before the find: informed players guess less wildly
-    const missP = systems ? .14 : .38;
-    while (rand() < missP) {
-      misses++;
-      if (systems) { combo = 1; time += 5; } // the miss penalty is part of the decision
-      time += 2.5;
+function playTour(seed, rules) {
+  const rand = L.rng(seed * 7919 + 13);
+  let score = 0, mistakes = 0, seconds = 0, stars = 0, roomsWon = 0;
+  for (let room = 0; room < L.SCENES.length; room++) {
+    const sc = L.SCENES[room];
+    let left = L.PER_ROOM, combo = 1, lanterns = 3, lanternsUsed = 0;
+    let timeLeft = sc.time, roomMistakes = 0, missStreak = 0, glow = 0;
+    let narrowed = 0; // ring information accumulated this room
+    while (left > 0 && timeLeft > 0) {
+      const base = 0.16 + 0.05 * (L.PER_ROOM - left); // fewer hiding places
+      let p = base + (rules.ring ? narrowed * 0.05 : 0) + (glow > 0 ? 0.34 : 0);
+      p = Math.min(0.92, p);
+      timeLeft -= 4; seconds += 4;
+      if (rand() < p) {
+        left--; missStreak = 0; narrowed = Math.max(0, narrowed - 1);
+        if (glow > 0) glow--;
+        score += rules.combo ? 100 * combo : 100;
+        combo = Math.min(5, combo + 1);
+      } else {
+        mistakes++; roomMistakes++; missStreak++;
+        combo = 1; timeLeft -= 5; seconds += 5;
+        if (rules.ring) narrowed = Math.min(4, narrowed + 1);
+        if (rules.lantern && lanterns > 0 && missStreak >= 3 && left > 0) {
+          lanterns--; lanternsUsed++; missStreak = 0; glow = 2; combo = 1;
+        }
+      }
     }
-    score += systems ? 100 * combo : 100;
-    if (systems) combo = Math.min(5, combo + 1);
-    if (time > 150) return { win: false, score, time, misses };
+    if (left === 0) {
+      roomsWon++;
+      score += Math.max(0, Math.round(timeLeft)) * 2;
+      stars += L.starsFor({
+        timeLeft, timeTotal: sc.time, mistakes: roomMistakes,
+        lanternsUsed, relaxed: false,
+      });
+    }
   }
-  return { win: true, score: score + Math.max(0, Math.round(150 - time)) * 2, time, misses };
+  return { score, mistakes, seconds, stars, roomsWon };
 }
 
-for (const [label, systems] of [['with combo+lantern+rings', true], ['ablated (none of the three)', false]]) {
-  const N = 450;
-  let wins = 0, score = 0, time = 0, misses = 0;
-  for (let s = 1; s <= N; s++) {
-    const r = play(s, systems);
-    wins += r.win ? 1 : 0; score += r.score; time += Math.min(r.time, 150); misses += r.misses;
+const ARMS = [
+  ['full (combo+lantern+ring)', { combo: 1, lantern: 1, ring: 1 }],
+  ['combo off', { combo: 0, lantern: 1, ring: 1 }],
+  ['lantern off', { combo: 1, lantern: 0, ring: 1 }],
+  ['ring off', { combo: 1, lantern: 1, ring: 0 }],
+  ['all three off', { combo: 0, lantern: 0, ring: 0 }],
+];
+const N = 600;
+for (const [name, rules] of ARMS) {
+  let score = 0, mistakes = 0, seconds = 0, stars = 0, tours = 0;
+  for (let seed = 1; seed <= N; seed++) {
+    const r = playTour(seed, rules);
+    score += r.score; mistakes += r.mistakes; seconds += r.seconds;
+    stars += r.stars; if (r.roomsWon === 6) tours++;
   }
-  console.log(`${label}: win ${(wins / N * 100).toFixed(1)}% avgScore ${Math.round(score / N)} avgTime ${(time / N).toFixed(1)}s avgMisses ${(misses / N).toFixed(2)} (n=${N})`);
+  console.log(
+    `${name.padEnd(28)} tour-win ${(100 * tours / N).toFixed(1)}%  ` +
+    `mean score ${Math.round(score / N)}  stars ${(stars / N).toFixed(1)}/18  ` +
+    `mistakes ${(mistakes / N).toFixed(1)}  time ${Math.round(seconds / N)}s`);
 }
